@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>mtext</title>
+    <style>
+        @font-face { font-family: 'Pixel'; src: local('Courier New'); }
+        body { background-color: #008080; font-family: 'Pixel', monospace; font-size: 12px; padding: 10px; }
+        .win-window { background: #c0c0c0; border: 2px outset #ffffff; padding: 2px; max-width: 400px; margin: auto; }
+        
+        /* タイトルバーのデザイン調整 */
+        .win-titlebar { 
+            background: #000080; color: white; padding: 2px 4px; font-weight: bold; font-size: 11px; 
+            display: flex; justify-content: space-between; align-items: center; 
+        }
+        /* 閉じるボタン: 灰色地に黒の× */
+        .close-btn { 
+            background: #c0c0c0; border: 2px outset #ffffff; color: black; 
+            font-weight: bold; width: 16px; height: 14px; display: flex; 
+            align-items: center; justify-content: center; cursor: pointer;
+            font-size: 10px; line-height: 10px;
+        }
+        .close-btn:active { border-style: inset; }
+
+        .win-content { padding: 8px; }
+        button { background: #c0c0c0; border: 2px outset #ffffff; padding: 1px 6px; cursor: pointer; font-family: inherit; }
+        button:active { border-style: inset; }
+        textarea, select { border: 2px inset #ffffff; background: white; padding: 1px; font-family: inherit; width: 100%; box-sizing: border-box; }
+        canvas { background: black; border: 2px inset #ffffff; width: 100%; display: block; margin-bottom: 8px; image-rendering: pixelated; }
+        .list-box { height: 100px; overflow-y: scroll; border: 2px inset #ffffff; background: white; margin: 8px 0; padding: 4px; }
+        .list-item { font-size: 10px; border-bottom: 1px solid #ccc; padding: 2px 0; display: flex; justify-content: space-between; }
+        .win-statusbar { border-top: 1px solid #808080; margin-top: 6px; padding: 3px 4px 1px; display: flex; justify-content: flex-end; }
+        .win-statusbar a { font-size: 10px; color: #000080; text-decoration: none; border: 1px inset #ffffff; padding: 1px 4px; background: #c0c0c0; }
+        .win-statusbar a:hover { text-decoration: underline; }
+
+        /* カラーパレット */
+        .color-row { display: flex; align-items: center; gap: 4px; margin-bottom: 4px; }
+        .color-target { display: flex; align-items: center; gap: 2px; cursor: pointer; padding: 1px 3px; border: 2px outset #ffffff; }
+        .color-target.active { border-style: inset; background: #a0a0a0; }
+        .color-target:hover { background: #b0b0b0; }
+        .color-swatch-current { width: 18px; height: 18px; border: 1px solid #000; flex-shrink: 0; }
+        .palette-grid { display: flex; flex-wrap: wrap; gap: 2px; margin-bottom: 4px; }
+        .swatch { width: 14px; height: 14px; border: 1px solid #555; cursor: pointer; flex-shrink: 0; box-sizing: border-box; }
+        .swatch:hover { border: 2px solid #ffffff; }
+        .swatch.selected-bg { outline: 2px solid #0000ff; outline-offset: 1px; }
+        .swatch.selected-fg { outline: 2px solid #ff0000; outline-offset: 1px; }
+    </style>
+    <script src="https://cdn.jsdelivr.net/gh/jnordberg/gif.js/dist/gif.js"></script>
+</head>
+<body>
+
+<div class="win-window" id="mainWindow">
+    <div class="win-titlebar">
+        <span>mtext</span>
+        <div class="close-btn" onclick="document.getElementById('mainWindow').style.display='none'">×</div>
+    </div>
+    <div class="win-content">
+        <canvas id="canvas" width="600" height="600"></canvas>
+        
+        <div style="margin-bottom: 5px;">
+            TXT:<textarea id="textInput" rows="2"></textarea>
+            <select id="effectType">
+                <option value="fade">FADE</option>
+                <option value="zoom">ZOOM</option>
+                <option value="slide">SLIDE →</option>
+                <option value="slide_r">SLIDE ←</option>
+                <option value="down">DOWN</option>
+                <option value="up">UP</option>
+                <option value="rotate">ROTATE</option>
+                <option value="shake">SHAKE</option>
+            </select>
+        </div>
+        <div class="color-row">
+            <div id="targetBg" class="color-target active" onclick="setTarget('bg')" title="背景色を選択中">
+                BG <div id="bgSwatch" class="color-swatch-current" style="background:#000000;"></div>
+            </div>
+            <div id="targetFg" class="color-target" onclick="setTarget('fg')" title="文字色を選択中">
+                FG <div id="fgSwatch" class="color-swatch-current" style="background:#ffffff;"></div>
+            </div>
+            <button onclick="addEffect()" style="margin-left:4px;">ADD</button>
+        </div>
+        <div class="palette-grid" id="paletteGrid"></div>
+
+        <div class="list-box">
+            <div id="effectList"></div>
+        </div>
+        
+        <button onclick="generateGif()" id="genBtn" style="width: 100%;">GENERATE GIF</button>
+        <div id="resultArea" style="display:none; margin-top:8px;">
+            <img id="gifResult" style="width: 100%; border: 2px inset #ffffff;">
+            <a id="downloadLink" download="animation.gif">SAVE FILE</a>
+        </div>
+        <div class="win-statusbar">
+            <a href="https://inajob.github.io/intro/index.html" target="_blank" rel="noopener">made by inajob</a>
+        </div>
+    </div>
+</div>
+
+<script>
+    const canvas = document.getElementById('canvas');
+    const ctx = canvas.getContext('2d');
+    const effectListEl = document.getElementById('effectList');
+    let queue = [];
+    let previewInterval = null;
+
+    const workerUrl = URL.createObjectURL(new Blob([`importScripts('https://cdn.jsdelivr.net/gh/jnordberg/gif.js/dist/gif.worker.js');`], { type: 'text/javascript' }));
+
+    // テキストをキャンバス座標 (cx, cy) を中心に描画するヘルパー
+    function drawLines(lines, cx, cy, size) {
+        const lineHeight = size * 1.2;
+        const totalHeight = lines.length * lineHeight;
+        ctx.font = `900 ${size}px monospace`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        lines.forEach((line, i) => {
+            const lineY = cy - totalHeight / 2 + i * lineHeight + lineHeight / 2;
+            ctx.fillText(line, cx, lineY);
+        });
+    }
+
+    function getAutoFontSize(text) {
+        const lines = text.split('\n');
+        let size = 150;
+        const checkFit = (s) => {
+            ctx.font = `900 ${s}px monospace`;
+            const maxLineWidth = Math.max(...lines.map(line => ctx.measureText(line).width));
+            const totalBlockHeight = lines.length * s * 1.2;
+            return maxLineWidth <= 540 && totalBlockHeight <= 540;
+        };
+        while (!checkFit(size) && size > 10) { size -= 2; }
+        return size;
+    }
+
+    function drawFrame(item, progress) {
+        ctx.fillStyle = item.bgColor;
+        ctx.fillRect(0, 0, 600, 600);
+        ctx.fillStyle = item.textColor;
+        const fontSize = getAutoFontSize(item.text);
+        const lines = item.text.split('\n');
+        const e = item.effect;
+
+        ctx.save();
+        if (e === 'fade') {
+            ctx.globalAlpha = progress;
+            drawLines(lines, 300, 300, fontSize);
+        } else if (e === 'zoom') {
+            drawLines(lines, 300, 300, 10 + progress * (fontSize - 10));
+        } else if (e === 'slide') {
+            // 左から右へスライドイン
+            drawLines(lines, 300 - 600 * (1 - progress), 300, fontSize);
+        } else if (e === 'slide_r') {
+            // 右から左へスライドイン
+            drawLines(lines, 300 + 600 * (1 - progress), 300, fontSize);
+        } else if (e === 'down') {
+            // 上から下へスライドイン
+            drawLines(lines, 300, 300 - 600 * (1 - progress), fontSize);
+        } else if (e === 'up') {
+            // 下から上へスライドイン
+            drawLines(lines, 300, 300 + 600 * (1 - progress), fontSize);
+        } else if (e === 'rotate') {
+            // 中心を軸に1回転しながら登場
+            ctx.translate(300, 300);
+            ctx.rotate((1 - progress) * Math.PI * 2);
+            drawLines(lines, 0, 0, fontSize);
+        } else if (e === 'shake') {
+            // 振幅が徐々に収束するランダム振動
+            const amp = 40 * (1 - progress);
+            const ox = (Math.random() - 0.5) * amp * 2;
+            const oy = (Math.random() - 0.5) * amp * 2;
+            drawLines(lines, 300 + ox, 300 + oy, fontSize);
+        }
+        ctx.restore();
+    }
+
+    function startAutoPreview() {
+        if (previewInterval) clearInterval(previewInterval);
+        if (queue.length === 0) return;
+        let itemIdx = 0, frame = 0;
+        previewInterval = setInterval(() => {
+            drawFrame(queue[itemIdx], frame / 10);
+            frame++;
+            if (frame > 10) { frame = 0; itemIdx = (itemIdx + 1) % queue.length; }
+        }, 100);
+    }
+
+    // ---- カラーパレット ----
+    const PALETTE = [
+        '#000000','#808080','#c0c0c0','#ffffff',
+        '#800000','#ff0000','#ff6666','#ff8000',
+        '#ffcc00','#ffff00','#808000','#004000',
+        '#008000','#00ff00','#008080','#00ffff',
+        '#000080','#0000ff','#8080ff','#800080',
+        '#ff00ff','#ff80c0','#804000','#402000'
+    ];
+    let selectedBg = '#000000';
+    let selectedFg = '#ffffff';
+    let colorTarget = 'bg';
+
+    function initPalette() {
+        const grid = document.getElementById('paletteGrid');
+        PALETTE.forEach(color => {
+            const sw = document.createElement('div');
+            sw.className = 'swatch';
+            sw.style.background = color;
+            sw.title = color;
+            sw.dataset.color = color;
+            sw.onclick = () => pickColor(color);
+            grid.appendChild(sw);
+        });
+        refreshSwatchOutlines();
+    }
+
+    function setTarget(target) {
+        colorTarget = target;
+        document.getElementById('targetBg').classList.toggle('active', target === 'bg');
+        document.getElementById('targetFg').classList.toggle('active', target === 'fg');
+    }
+
+    function pickColor(color) {
+        if (colorTarget === 'bg') {
+            selectedBg = color;
+            document.getElementById('bgSwatch').style.background = color;
+        } else {
+            selectedFg = color;
+            document.getElementById('fgSwatch').style.background = color;
+        }
+        refreshSwatchOutlines();
+    }
+
+    function refreshSwatchOutlines() {
+        document.querySelectorAll('.swatch').forEach(sw => {
+            sw.classList.toggle('selected-bg', sw.dataset.color === selectedBg);
+            sw.classList.toggle('selected-fg', sw.dataset.color === selectedFg);
+        });
+    }
+
+    initPalette();
+    // ---- ここまで ----
+
+    function addEffect() {
+        const text = document.getElementById('textInput').value;
+        if(!text) return;
+        queue.push({ 
+            text, 
+            effect: document.getElementById('effectType').value,
+            bgColor: selectedBg,
+            textColor: selectedFg
+        });
+        updateList();
+    }
+
+    function updateList() {
+        effectListEl.innerHTML = '';
+        queue.forEach((item, index) => {
+            const div = document.createElement('div');
+            div.className = "list-item";
+            div.innerHTML = `<span><b>${item.text.replace(/\n/g, ' ')}</b> : ${item.effect.toUpperCase()}</span>
+                             <button onclick="queue.splice(${index},1);updateList()">X</button>`;
+            effectListEl.appendChild(div);
+        });
+        startAutoPreview();
+    }
+
+    async function generateGif() {
+        document.getElementById('genBtn').innerText = "GENERATING...";
+        const gif = new GIF({ workers: 2, quality: 10, width: 600, height: 600, workerScript: workerUrl });
+        queue.forEach(item => {
+            for (let i = 0; i <= 10; i++) {
+                drawFrame(item, i / 10);
+                gif.addFrame(ctx, { copy: true, delay: 100 });
+            }
+        });
+        gif.on('finished', (blob) => {
+            document.getElementById('gifResult').src = URL.createObjectURL(blob);
+            document.getElementById('downloadLink').href = URL.createObjectURL(blob);
+            document.getElementById('resultArea').style.display = 'block';
+            document.getElementById('genBtn').innerText = "GENERATE GIF";
+        });
+        gif.render();
+    }
+</script>
+</body>
+</html>
